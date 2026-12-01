@@ -1,0 +1,284 @@
+
+-- =========================================
+-- PROJETO: SISTEMA DE CONTROLE FINANCEIRO
+-- BANCO DE DADOS: POSTGRESQL
+-- =========================================
+
+
+-- 1. CRIAÇÃO DAS TABELAS
+
+CREATE TABLE usuarios (
+    id_usuario SERIAL PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    email VARCHAR(150) NOT NULL,
+    senha VARCHAR(255) NOT NULL,
+    saldo_inicial DECIMAL(10,2) DEFAULT 0,
+    limite_mensal DECIMAL(10,2) DEFAULT 0
+);
+
+
+CREATE TABLE categorias (
+    id_categoria SERIAL PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    tipo VARCHAR(20) NOT NULL
+);
+
+
+CREATE TABLE transacoes (
+    id_transacao SERIAL PRIMARY KEY,
+    descricao VARCHAR(150) NOT NULL,
+    valor DECIMAL(10,2) NOT NULL,
+    tipo VARCHAR(20) NOT NULL,
+    data_transacao DATE NOT NULL,
+    id_usuario INTEGER NOT NULL,
+    id_categoria INTEGER NOT NULL,
+
+    FOREIGN KEY (id_usuario)
+        REFERENCES usuarios(id_usuario),
+
+    FOREIGN KEY (id_categoria)
+        REFERENCES categorias(id_categoria)
+);
+
+
+-- 2. CADASTRO DOS USUÁRIOS
+
+INSERT INTO usuarios (
+    nome, email, senha, saldo_inicial, limite_mensal
+)
+VALUES
+('Gustavo', 'gustavo@exemplo.com', 'senha_teste', 0, 300),
+('Vinicio', 'vinicio@exemplo.com', 'senha_teste', 0, 200),
+('Francisco', 'francisco@exemplo.com', 'senha_teste', 0, 0);
+
+
+-- 3. CADASTRO DAS CATEGORIAS
+
+INSERT INTO categorias (nome, tipo)
+VALUES
+('Alimentação', 'Saída'),
+('Transporte', 'Saída'),
+('Moradia', 'Saída'),
+('Lazer', 'Saída'),
+('Salário', 'Entrada'),
+('Investimentos', 'Entrada');
+
+
+-- 4. CADASTRO DAS TRANSAÇÕES
+
+INSERT INTO transacoes (
+    descricao, valor, tipo, data_transacao,
+    id_usuario, id_categoria
+)
+VALUES
+('Pagamento mensal', 600.00, 'Entrada',
+ CURRENT_DATE, 1, 5),
+
+('Passagem de ônibus', 100.00, 'Saída',
+ CURRENT_DATE, 1, 2);
+
+
+-- 5. FUNÇÃO PARA VERIFICAR O SALDO
+
+CREATE OR REPLACE FUNCTION verificar_saldo()
+RETURNS TRIGGER AS $$
+DECLARE
+    saldo_disponivel DECIMAL(10,2);
+BEGIN
+    SELECT
+        u.saldo_inicial + COALESCE(
+            SUM(
+                CASE
+                    WHEN t.tipo = 'Entrada' THEN t.valor
+                    WHEN t.tipo = 'Saída' THEN -t.valor
+                    ELSE 0
+                END
+            ), 0
+        )
+    INTO saldo_disponivel
+    FROM usuarios u
+    LEFT JOIN transacoes t
+        ON t.id_usuario = u.id_usuario
+        AND t.id_transacao IS DISTINCT FROM NEW.id_transacao
+    WHERE u.id_usuario = NEW.id_usuario
+    GROUP BY u.id_usuario, u.saldo_inicial;
+
+    IF NEW.tipo = 'Saída'
+       AND NEW.valor > saldo_disponivel THEN
+
+        RAISE EXCEPTION
+        'Saldo insuficiente! Saldo disponível: R$ %',
+        saldo_disponivel;
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+
+-- 6. CRIAÇÃO DA TRIGGER
+
+CREATE TRIGGER impedir_saldo_negativo
+BEFORE INSERT OR UPDATE ON transacoes
+FOR EACH ROW
+EXECUTE FUNCTION verificar_saldo();
+
+
+-- 7. RELATÓRIO DE LIMITE MENSAL
+
+CREATE OR REPLACE VIEW relatorio_limite_mensal AS
+SELECT
+    u.nome AS usuario,
+    u.limite_mensal,
+    COALESCE(SUM(t.valor), 0) AS total_gasto,
+
+    u.limite_mensal -
+    COALESCE(SUM(t.valor), 0) AS limite_restante,
+
+    CASE
+        WHEN u.limite_mensal = 0
+            THEN 'Defina um limite'
+
+        WHEN COALESCE(SUM(t.valor), 0) > u.limite_mensal
+            THEN 'Limite ultrapassado'
+
+        WHEN COALESCE(SUM(t.valor), 0) = u.limite_mensal
+            THEN 'Limite atingido'
+
+        WHEN COALESCE(SUM(t.valor), 0) >= u.limite_mensal * 0.8
+            THEN 'Atenção'
+
+        ELSE 'Normal'
+    END AS situacao
+
+FROM usuarios u
+
+LEFT JOIN transacoes t
+    ON u.id_usuario = t.id_usuario
+    AND t.tipo = 'Saída'
+    AND DATE_TRUNC('month', t.data_transacao) =
+        DATE_TRUNC('month', CURRENT_DATE)
+
+GROUP BY u.id_usuario, u.nome, u.limite_mensal;
+
+
+-- 8. RELATÓRIO FINANCEIRO MENSAL
+
+CREATE OR REPLACE VIEW relatorio_financeiro_mensal AS
+SELECT
+    u.id_usuario,
+    u.nome AS usuario,
+
+    COALESCE(SUM(
+        CASE WHEN t.tipo = 'Entrada'
+        THEN t.valor ELSE 0 END
+    ), 0) AS total_entradas,
+
+    COALESCE(SUM(
+        CASE WHEN t.tipo = 'Saída'
+        THEN t.valor ELSE 0 END
+    ), 0) AS total_saidas,
+
+    COALESCE(SUM(
+        CASE
+            WHEN t.tipo = 'Entrada' THEN t.valor
+            WHEN t.tipo = 'Saída' THEN -t.valor
+            ELSE 0
+        END
+    ), 0) AS resultado_mensal
+
+FROM usuarios u
+
+LEFT JOIN transacoes t
+    ON u.id_usuario = t.id_usuario
+    AND DATE_TRUNC('month', t.data_transacao) =
+        DATE_TRUNC('month', CURRENT_DATE)
+
+GROUP BY u.id_usuario, u.nome;
+
+
+-- 9. RELATÓRIO DE GASTOS POR CATEGORIA
+
+CREATE OR REPLACE VIEW relatorio_gastos_categoria AS
+SELECT
+    u.id_usuario,
+    u.nome AS usuario,
+    c.nome AS categoria,
+    SUM(t.valor) AS total_gasto
+
+FROM transacoes t
+
+INNER JOIN usuarios u
+    ON t.id_usuario = u.id_usuario
+
+INNER JOIN categorias c
+    ON t.id_categoria = c.id_categoria
+
+WHERE t.tipo = 'Saída'
+AND DATE_TRUNC('month', t.data_transacao) =
+    DATE_TRUNC('month', CURRENT_DATE)
+
+GROUP BY
+    u.id_usuario,
+    u.nome,
+    c.id_categoria,
+    c.nome;
+
+
+-- 10. RELATÓRIO DE HISTÓRICO MENSAL
+
+CREATE OR REPLACE VIEW relatorio_historico_mensal AS
+SELECT
+    u.id_usuario,
+    u.nome AS usuario,
+    DATE_TRUNC('month', t.data_transacao)::DATE AS mes,
+
+    SUM(
+        CASE WHEN t.tipo = 'Entrada'
+        THEN t.valor ELSE 0 END
+    ) AS total_entradas,
+
+    SUM(
+        CASE WHEN t.tipo = 'Saída'
+        THEN t.valor ELSE 0 END
+    ) AS total_saidas,
+
+    SUM(
+        CASE
+            WHEN t.tipo = 'Entrada' THEN t.valor
+            WHEN t.tipo = 'Saída' THEN -t.valor
+            ELSE 0
+        END
+    ) AS resultado_mensal
+
+FROM transacoes t
+
+INNER JOIN usuarios u
+    ON t.id_usuario = u.id_usuario
+
+GROUP BY
+    u.id_usuario,
+    u.nome,
+    DATE_TRUNC('month', t.data_transacao)::DATE;
+
+
+-- 11. CONSULTAS PARA VISUALIZAR AS TABELAS
+
+SELECT * FROM usuarios;
+
+SELECT * FROM categorias;
+
+SELECT * FROM transacoes;
+
+
+-- 12. CONSULTAS PARA VISUALIZAR OS RELATÓRIOS
+
+SELECT * FROM relatorio_limite_mensal;
+
+SELECT * FROM relatorio_financeiro_mensal;
+
+SELECT * FROM relatorio_gastos_categoria;
+
+SELECT *
+FROM relatorio_historico_mensal
+ORDER BY mes DESC, usuario;
