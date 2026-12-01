@@ -49,7 +49,7 @@ INSERT INTO usuarios (
 VALUES
 ('Gustavo', 'gustavo@exemplo.com', 'senha_teste', 0, 300),
 ('Vinicio', 'vinicio@exemplo.com', 'senha_teste', 0, 200),
-('Francesco', 'francesco@exemplo.com', 'senha_teste', 0, 0);
+('Francisco', 'francisco@exemplo.com', 'senha_teste', 0, 0);
 
 
 -- 3. CADASTRO DAS CATEGORIAS
